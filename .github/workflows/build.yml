@@ -1,0 +1,23 @@
+name: build
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - run: make test
+      - run: make deb
+      - name: Install the package on each supported Ubuntu
+        run: sh packaging/install-test.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.deb
+          archive: false
+          if-no-files-found: error

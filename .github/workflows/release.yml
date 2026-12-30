@@ -1,0 +1,94 @@
+name: release
+
+on:
+  # A tag made with GITHUB_TOKEN triggers no workflow, so follow release-please.
+  workflow_run:
+    workflows: [release-please]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z release to build and upload again
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check-release-tag:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: find
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$DISPATCH_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check-release-tag
+    if: needs.check-release-tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.check-release-tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - run: make test
+      - run: make deb VERSION="${TAG#v}"
+      - run: sh packaging/install-test.sh dist
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: sha256sum ./*.deb > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the release files
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for f in ./*.deb SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$f.cosign.bundle" "$f"
+          done
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+      - id: apt-cosign
+        uses: non7top/apt-cosign/.github/actions/fetch-apt-cosign-sign@3dbe796e1ba2b730aef344e2785e73ca39f5f9d3 # v0.9.1
+        with:
+          version: "0.9.1"
+          github-token: ${{ github.token }}
+      - uses: non7top/apt-cosign/.github/actions/publish-apt-repo@3dbe796e1ba2b730aef344e2785e73ca39f5f9d3 # v0.9.1
+        with:
+          dist-dir: dist
+          sign-bin: ${{ steps.apt-cosign.outputs.bin-path }}
+          origin: salt-ispconfig
+          description: "salt-ispconfig apt repository (sigstore-verified, no GPG signature)"
+          commit-message: "apt-repo: ${{ env.TAG }}"
+          github-token: ${{ github.token }}

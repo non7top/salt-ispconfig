@@ -1,0 +1,15 @@
+name: salt-ispconfig
+
+services:
+  dev:
+    image: python:3.13-slim
+    user: "${DOCKER_UID:-1000}:${DOCKER_GID:-1000}"
+    working_dir: /src
+    volumes:
+      - .:/src
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    labels:
+      local.repo: non7top/salt-ispconfig
+      local.purpose: tests and package build
+      local.lifecycle: disposable
